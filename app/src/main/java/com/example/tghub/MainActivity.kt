@@ -6,26 +6,33 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.webkit.*
+import android.webkit.CookieManager
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
-data class PlatformTab(
+private data class HubTab(
     val id: String,
     val title: String,
     val url: String,
-    var isDesktop: Boolean = false
+    var desktopMode: Boolean = false
 )
 
 class MainActivity : AppCompatActivity() {
@@ -36,42 +43,40 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnDesktop: Button
 
     private val tabs = listOf(
-        PlatformTab("tg", "TG Web K", "https://web.telegram.org/k/", isDesktop = false),
-        PlatformTab("tankie", "Tankie Tube", "https://tankie.tube/", isDesktop = true)
+        HubTab("tg", "TG Web K", "https://web.telegram.org/k/", desktopMode = false),
+        HubTab("tankie", "Tankie Tube", "https://tankie.tube/", desktopMode = true)
     )
 
     private val webViews = mutableMapOf<String, WebView>()
     private val tabButtons = mutableMapOf<String, Button>()
-    private var currentTab: PlatformTab? = null
+    private var activeTab: HubTab? = null
 
-    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingAcceptTypes: Array<String> = emptyArray()
-    private var pendingAllowMultiple: Boolean = false
+    private var uploadCallback: ValueCallback<Array<Uri>>? = null
+    private var allowMultipleUpload = false
 
-    private val fileChooserLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val callback = fileUploadCallback
-            fileUploadCallback = null
-            if (callback == null) return@registerForActivityResult
-
-            if (result.resultCode == RESULT_OK && result.data != null) {
-                val data = result.data!!
-                val uris = mutableListOf<Uri>()
-                data.clipData?.let { clip ->
-                    for (i in 0 until clip.itemCount) {
-                        uris.add(clip.getItemAt(i).uri)
-                    }
-                } ?: data.data?.let { uris.add(it) }
-                callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
-            } else {
-                callback.onReceiveValue(null)
-            }
+    private val photoPickerSingle =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            deliverUris(uri?.let { listOf(it) }.orEmpty())
         }
 
-    companion object {
-        private const val DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    }
+    private val photoPickerMultiple =
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+            deliverUris(uris)
+        }
+
+    private val legacyPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val list = mutableListOf<Uri>()
+            if (res.resultCode == RESULT_OK && res.data != null) {
+                val data = res.data!!
+                data.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        list.add(clip.getItemAt(i).uri)
+                    }
+                } ?: data.data?.let { list.add(it) }
+            }
+            deliverUris(list)
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,27 +88,27 @@ class MainActivity : AppCompatActivity() {
         btnDesktop = findViewById(R.id.btnDesktop)
 
         findViewById<Button>(R.id.btnBack).setOnClickListener {
-            val wv = currentTab?.let { webViews[it.id] }
+            val wv = activeTab?.let { webViews[it.id] }
             if (wv != null && wv.canGoBack()) wv.goBack()
         }
 
         findViewById<Button>(R.id.btnReload).setOnClickListener {
-            currentTab?.let { webViews[it.id]?.reload() }
+            activeTab?.let { webViews[it.id]?.reload() }
         }
 
         btnDesktop.setOnClickListener {
-            val tab = currentTab ?: return@setOnClickListener
-            tab.isDesktop = !tab.isDesktop
-            updateDesktopButtonUI(tab.isDesktop)
+            val tab = activeTab ?: return@setOnClickListener
+            tab.desktopMode = !tab.desktopMode
+            syncDesktopButton(tab.desktopMode)
             webViews[tab.id]?.let { wv ->
-                applyUserAgent(wv, tab.isDesktop)
+                applyUserAgent(wv, tab.desktopMode)
                 wv.reload()
             }
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                val wv = currentTab?.let { webViews[it.id] }
+                val wv = activeTab?.let { webViews[it.id] }
                 if (wv != null && wv.canGoBack()) {
                     wv.goBack()
                 } else {
@@ -113,88 +118,135 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        setupTabsUI()
-        switchToTab(tabs.first())
+        buildTabButtons()
+        selectTab(tabs.first())
     }
 
-    private fun setupTabsUI() {
+    private fun deliverUris(uris: List<Uri>) {
+        val cb = uploadCallback
+        uploadCallback = null
+        if (cb == null) return
+
+        if (uris.isEmpty()) {
+            cb.onReceiveValue(null)
+            return
+        }
+
+        // Отдаём исходные Uri напрямую без копирования и перекодирования
+        val validUris = uris.filter { uri ->
+            try {
+                contentResolver.openAssetFileDescriptor(uri, "r")?.close()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        cb.onReceiveValue(if (validUris.isEmpty()) null else validUris.toTypedArray())
+    }
+
+    private fun buildTabButtons() {
+        tabsBar.removeAllViews()
         tabs.forEach { tab ->
-            val btn = Button(this).apply {
+            val button = Button(this).apply {
                 text = tab.title
                 textSize = 12f
                 isAllCaps = false
                 setPadding(24, 0, 24, 0)
                 setTextColor(0xFFB0B0C0.toInt())
-                setBackgroundColor(0x00000000)
-                setOnClickListener { switchToTab(tab) }
+                setBackgroundColor(Color.TRANSPARENT)
+                setOnClickListener { selectTab(tab) }
             }
-            tabButtons[tab.id] = btn
-            tabsBar.addView(btn)
+            tabButtons[tab.id] = button
+            tabsBar.addView(button)
         }
     }
 
-    private fun switchToTab(tab: PlatformTab) {
-        currentTab?.let { prev ->
+    private fun selectTab(tab: HubTab) {
+        activeTab?.let { prev ->
             webViews[prev.id]?.apply {
                 onPause()
                 visibility = View.GONE
             }
             tabButtons[prev.id]?.apply {
-                setBackgroundColor(0x00000000)
+                setBackgroundColor(Color.TRANSPARENT)
                 setTextColor(0xFFB0B0C0.toInt())
             }
         }
 
-        currentTab = tab
+        activeTab = tab
         tvTitle.text = tab.title
-        updateDesktopButtonUI(tab.isDesktop)
+        syncDesktopButton(tab.desktopMode)
 
         tabButtons[tab.id]?.apply {
             setBackgroundColor(0xFF252535.toInt())
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(Color.WHITE)
         }
 
-        val webView = webViews.getOrPut(tab.id) {
-            createWebView(tab).also { wv ->
-                webContainer.addView(wv)
-                wv.loadUrl(tab.url)
+        val wv = webViews.getOrPut(tab.id) {
+            createWebView(tab).also { created ->
+                webContainer.addView(created)
+                created.loadUrl(tab.url)
             }
         }
-
-        webView.visibility = View.VISIBLE
-        webView.onResume()
+        wv.visibility = View.VISIBLE
+        wv.onResume()
     }
 
-    private fun updateDesktopButtonUI(isDesktop: Boolean) {
-        btnDesktop.setTextColor(if (isDesktop) 0xFF4FC3F7.toInt() else 0xFFA0A0B0.toInt())
-        btnDesktop.text = if (isDesktop) "ПК ✓" else "ПК"
+    private fun syncDesktopButton(desktop: Boolean) {
+        btnDesktop.setTextColor(if (desktop) 0xFF4FC3F7.toInt() else 0xFFA0A0B0.toInt())
+        btnDesktop.text = if (desktop) "ПК ✓" else "ПК"
     }
 
-    private fun applyUserAgent(webView: WebView, isDesktop: Boolean) {
-        webView.settings.userAgentString = if (isDesktop) DESKTOP_UA else null
-        webView.settings.useWideViewPort = isDesktop
-        webView.settings.loadWithOverviewMode = isDesktop
+    private fun applyUserAgent(webView: WebView, desktop: Boolean) {
+        webView.settings.userAgentString = if (desktop) DESKTOP_UA else null
+        webView.settings.useWideViewPort = desktop
+        webView.settings.loadWithOverviewMode = desktop
     }
 
-    private fun showPickerSheet() {
+    private fun openDirectVideoPickerForTelegram() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                if (allowMultipleUpload) {
+                    photoPickerMultiple.launch(req)
+                } else {
+                    photoPickerSingle.launch(req)
+                }
+                return
+            }
+        } catch (_: Exception) {
+            // Фолбэк на системный выбор видео ниже
+        }
+
+        val intent = Intent(Intent.ACTION_PICK).apply {
+            setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
+            if (allowMultipleUpload) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+        try {
+            legacyPickerLauncher.launch(intent)
+        } catch (_: Exception) {
+            deliverUris(emptyList())
+        }
+    }
+
+    private fun openMediaSheet() {
         val dialog = Dialog(this).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setCancelable(true)
-            setOnCancelListener {
-                fileUploadCallback?.onReceiveValue(null)
-                fileUploadCallback = null
-            }
+            setOnCancelListener { deliverUris(emptyList()) }
         }
 
-        val row = LinearLayout(this).apply {
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#121217"))
             setPadding(32, 36, 32, 48)
         }
 
-        // Слева: Фото и видео (файлы / медиа)
-        val btnMedia = Button(this).apply {
+        // Слева: Фото и видео
+        val leftMediaBtn = Button(this).apply {
             text = "Фото и видео"
             textSize = 13f
             isAllCaps = false
@@ -205,12 +257,12 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 dialog.dismiss()
-                launchContentPicker()
+                openDirectVideoPickerForTelegram()
             }
         }
 
         // Справа: Галерея
-        val btnGallery = Button(this).apply {
+        val rightGalleryBtn = Button(this).apply {
             text = "Галерея"
             textSize = 13f
             isAllCaps = false
@@ -221,14 +273,24 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 dialog.dismiss()
-                launchGalleryPicker()
+                val intent = Intent(Intent.ACTION_PICK).apply {
+                    setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
+                    if (allowMultipleUpload) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                try {
+                    legacyPickerLauncher.launch(intent)
+                } catch (_: Exception) {
+                    openDirectVideoPickerForTelegram()
+                }
             }
         }
 
-        row.addView(btnMedia)
-        row.addView(btnGallery)
+        container.addView(leftMediaBtn)
+        container.addView(rightGalleryBtn)
 
-        dialog.setContentView(row)
+        dialog.setContentView(container)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
@@ -237,45 +299,8 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun launchContentPicker() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = when {
-                pendingAcceptTypes.isEmpty() -> "*/*"
-                pendingAcceptTypes.size == 1 -> pendingAcceptTypes[0]
-                else -> "*/*"
-            }
-            if (pendingAcceptTypes.isNotEmpty()) {
-                putExtra(Intent.EXTRA_MIME_TYPES, pendingAcceptTypes)
-            }
-            if (pendingAllowMultiple) {
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
-        }
-        try {
-            fileChooserLauncher.launch(Intent.createChooser(intent, "Фото и видео"))
-        } catch (_: Exception) {
-            fileUploadCallback?.onReceiveValue(null)
-            fileUploadCallback = null
-        }
-    }
-
-    private fun launchGalleryPicker() {
-        val intent = Intent(Intent.ACTION_PICK).apply {
-            setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
-            if (pendingAllowMultiple) {
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
-        }
-        try {
-            fileChooserLauncher.launch(intent)
-        } catch (_: Exception) {
-            launchContentPicker()
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(tab: PlatformTab): WebView {
+    private fun createWebView(tab: HubTab): WebView {
         return WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -293,7 +318,7 @@ class MainActivity : AppCompatActivity() {
                 allowContentAccess = true
             }
 
-            applyUserAgent(this, tab.isDesktop)
+            applyUserAgent(this, tab.desktopMode)
 
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
@@ -312,22 +337,20 @@ class MainActivity : AppCompatActivity() {
                     filePathCallback: ValueCallback<Array<Uri>>?,
                     fileChooserParams: FileChooserParams?
                 ): Boolean {
-                    fileUploadCallback?.onReceiveValue(null)
-                    fileUploadCallback = filePathCallback
-
-                    pendingAcceptTypes = fileChooserParams?.acceptTypes
-                        ?.filter { it.isNotBlank() }
-                        ?.toTypedArray()
-                        ?: emptyArray()
-                    pendingAllowMultiple =
+                    uploadCallback?.onReceiveValue(null)
+                    uploadCallback = filePathCallback
+                    allowMultipleUpload =
                         fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
                     return try {
-                        showPickerSheet()
+                        if (tab.id == "tg") {
+                            openDirectVideoPickerForTelegram()
+                        } else {
+                            openMediaSheet()
+                        }
                         true
                     } catch (_: Exception) {
-                        fileUploadCallback?.onReceiveValue(null)
-                        fileUploadCallback = null
+                        deliverUris(emptyList())
                         false
                     }
                 }
@@ -337,20 +360,25 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        currentTab?.let { webViews[it.id]?.onPause() }
+        activeTab?.let { webViews[it.id]?.onPause() }
         CookieManager.getInstance().flush()
     }
 
     override fun onResume() {
         super.onResume()
-        currentTab?.let { webViews[it.id]?.onResume() }
+        activeTab?.let { webViews[it.id]?.onResume() }
     }
 
     override fun onDestroy() {
-        fileUploadCallback?.onReceiveValue(null)
-        fileUploadCallback = null
+        uploadCallback?.onReceiveValue(null)
+        uploadCallback = null
         webViews.values.forEach { it.destroy() }
         webViews.clear()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }
 }
