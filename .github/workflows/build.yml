@@ -13,43 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Decode Release Keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -e
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERROR: KEYSTORE_BASE64 secret is empty or missing"
-            exit 1
-          fi
-          if [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "ERROR: KEYSTORE_PASSWORD secret is empty or missing"
-            exit 1
-          fi
-          if [ -z "$KEY_ALIAS" ]; then
-            echo "ERROR: KEY_ALIAS secret is empty or missing"
-            exit 1
-          fi
-
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/release.jks
-
-          if [ ! -s /tmp/release.jks ]; then
-            echo "ERROR: Decoded /tmp/release.jks is empty"
-            exit 1
-          fi
-
-          # Быстрая проверка валидности хранилища и алиаса до запуска Gradle
-          keytool -list -v -keystore /tmp/release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
-
-      - name: Build Release APK
-        env:
-          RELEASE_STORE_FILE: /tmp/release.jks
-          RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Build Debug APK
         run: |
           set -e
           if [ ! -f ./gradlew ]; then
@@ -58,9 +22,10 @@ jobs:
             /tmp/gradle-8.7/bin/gradle wrapper --gradle-version 8.7 --distribution-type bin
           fi
           chmod +x ./gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: tg-video-hub-release
-          path: app/build/outputs/apk/release/app-release.apk
+          name: tg-video-hub-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+    
