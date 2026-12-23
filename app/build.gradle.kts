@@ -18,11 +18,17 @@ android {
     signingConfigs {
         create("release") {
             val storeFilePath = System.getenv("RELEASE_STORE_FILE")
+            val storePass = System.getenv("RELEASE_STORE_PASSWORD")
+            val aliasName = System.getenv("RELEASE_KEY_ALIAS")
+            val keyPass = System.getenv("RELEASE_KEY_PASSWORD")
+                ?.takeIf { it.isNotBlank() }
+                ?: storePass
+
             if (!storeFilePath.isNullOrBlank()) {
                 storeFile = file(storeFilePath)
-                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
-                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
-                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+                storePassword = storePass
+                keyAlias = aliasName
+                keyPassword = keyPass
             }
         }
     }
