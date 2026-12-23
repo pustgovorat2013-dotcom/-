@@ -1,11 +1,17 @@
 package com.example.tghub
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.webkit.*
 import android.widget.Button
 import android.widget.FrameLayout
@@ -31,10 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     private val tabs = listOf(
         PlatformTab("tg", "TG Web K", "https://web.telegram.org/k/", isDesktop = false),
-        PlatformTab("rutube", "Rutube", "https://studio.rutube.ru/", isDesktop = true),
-        PlatformTab("vk", "VK Видео", "https://vk.com/video", isDesktop = false),
-        PlatformTab("ok", "ОК", "https://ok.ru/video", isDesktop = false),
-        PlatformTab("sibnet", "Sibnet", "https://video.sibnet.ru/upload/", isDesktop = true)
+        PlatformTab("tankie", "Tankie Tube", "https://tankie.tube/", isDesktop = true)
     )
 
     private val webViews = mutableMapOf<String, WebView>()
@@ -42,6 +45,8 @@ class MainActivity : AppCompatActivity() {
     private var currentTab: PlatformTab? = null
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingAcceptTypes: Array<String> = emptyArray()
+    private var pendingAllowMultiple: Boolean = false
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -171,6 +176,104 @@ class MainActivity : AppCompatActivity() {
         webView.settings.loadWithOverviewMode = isDesktop
     }
 
+    private fun showPickerSheet() {
+        val dialog = Dialog(this).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setCancelable(true)
+            setOnCancelListener {
+                fileUploadCallback?.onReceiveValue(null)
+                fileUploadCallback = null
+            }
+        }
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#121217"))
+            setPadding(32, 36, 32, 48)
+        }
+
+        // Слева: Фото и видео (файлы / медиа)
+        val btnMedia = Button(this).apply {
+            text = "Фото и видео"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#252535"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 16
+            }
+            setOnClickListener {
+                dialog.dismiss()
+                launchContentPicker()
+            }
+        }
+
+        // Справа: Галерея
+        val btnGallery = Button(this).apply {
+            text = "Галерея"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#252535"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = 16
+            }
+            setOnClickListener {
+                dialog.dismiss()
+                launchGalleryPicker()
+            }
+        }
+
+        row.addView(btnMedia)
+        row.addView(btnGallery)
+
+        dialog.setContentView(row)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+    }
+
+    private fun launchContentPicker() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = when {
+                pendingAcceptTypes.isEmpty() -> "*/*"
+                pendingAcceptTypes.size == 1 -> pendingAcceptTypes[0]
+                else -> "*/*"
+            }
+            if (pendingAcceptTypes.isNotEmpty()) {
+                putExtra(Intent.EXTRA_MIME_TYPES, pendingAcceptTypes)
+            }
+            if (pendingAllowMultiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+        try {
+            fileChooserLauncher.launch(Intent.createChooser(intent, "Фото и видео"))
+        } catch (_: Exception) {
+            fileUploadCallback?.onReceiveValue(null)
+            fileUploadCallback = null
+        }
+    }
+
+    private fun launchGalleryPicker() {
+        val intent = Intent(Intent.ACTION_PICK).apply {
+            setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
+            if (pendingAllowMultiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+        try {
+            fileChooserLauncher.launch(intent)
+        } catch (_: Exception) {
+            launchContentPicker()
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(tab: PlatformTab): WebView {
         return WebView(this).apply {
@@ -212,35 +315,15 @@ class MainActivity : AppCompatActivity() {
                     fileUploadCallback?.onReceiveValue(null)
                     fileUploadCallback = filePathCallback
 
-                    val acceptTypes = fileChooserParams?.acceptTypes
+                    pendingAcceptTypes = fileChooserParams?.acceptTypes
                         ?.filter { it.isNotBlank() }
                         ?.toTypedArray()
-
-                    val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = when {
-                            acceptTypes.isNullOrEmpty() -> "*/*"
-                            acceptTypes.size == 1 -> acceptTypes[0]
-                            else -> "*/*"
-                        }
-                        if (!acceptTypes.isNullOrEmpty()) {
-                            putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes)
-                        }
-                        if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                        }
-                    }
-
-                    val videoPickIntent = Intent(Intent.ACTION_PICK).apply {
-                        setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
-                    }
-
-                    val chooser = Intent.createChooser(contentIntent, "Выберите видео или файл").apply {
-                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(videoPickIntent))
-                    }
+                        ?: emptyArray()
+                    pendingAllowMultiple =
+                        fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
                     return try {
-                        fileChooserLauncher.launch(chooser)
+                        showPickerSheet()
                         true
                     } catch (_: Exception) {
                         fileUploadCallback?.onReceiveValue(null)
