@@ -11,32 +11,13 @@ android {
         applicationId = "com.example.tghub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
-    }
-
-    signingConfigs {
-        create("release") {
-            val storeFilePath = System.getenv("RELEASE_STORE_FILE")
-            val storePass = System.getenv("RELEASE_STORE_PASSWORD")
-            val aliasName = System.getenv("RELEASE_KEY_ALIAS")
-            val keyPass = System.getenv("RELEASE_KEY_PASSWORD")
-                ?.takeIf { it.isNotBlank() }
-                ?: storePass
-
-            if (!storeFilePath.isNullOrBlank()) {
-                storeFile = file(storeFilePath)
-                storePassword = storePass
-                keyAlias = aliasName
-                keyPassword = keyPass
-            }
-        }
+        versionCode = 1
+        versionName = "1.0"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
         }
     }
 
