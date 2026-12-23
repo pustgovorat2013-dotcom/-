@@ -12,11 +12,15 @@ jobs:
       image: ghcr.io/cirruslabs/android-sdk:34
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Build Debug APK
+        run: |
+          set -e
           if [ ! -f ./gradlew ]; then
-            gradle wrapper --gradle-version 8.7 --distribution-type bin || true
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp
+            /tmp/gradle-8.7/bin/gradle wrapper --gradle-version 8.7 --distribution-type bin
           fi
-          chmod +x gradlew 2>/dev/null || true
+          chmod +x ./gradlew
           ./gradlew assembleDebug --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
