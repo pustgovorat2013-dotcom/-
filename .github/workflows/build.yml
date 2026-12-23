@@ -12,37 +12,13 @@ jobs:
       image: ghcr.io/cirruslabs/android-sdk:34
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check SDK and Java
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          java -version
-
-      - name: Ensure Gradle Wrapper
-        run: |
+      - run: |
           if [ ! -f ./gradlew ]; then
-            if command -v gradle >/dev/null 2>&1; then
-              gradle wrapper --gradle-version 8.7 --distribution-type bin
-            else
-              mkdir -p gradle/wrapper
-              cat > gradle/wrapper/gradle-wrapper.properties <<'EOF'
-distributionBase=GRADLE_USER_HOME
-distributionPath=wrapper/dists
-distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
-zipStoreBase=GRADLE_USER_HOME
-zipStorePath=wrapper/dists
-EOF
-              curl -fsSL https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradlew -o gradlew
-              curl -fsSL https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradle/wrapper/gradle-wrapper.jar -o gradle/wrapper/gradle-wrapper.jar
-            fi
+            gradle wrapper --gradle-version 8.7 --distribution-type bin || true
           fi
-          chmod +x gradlew
-
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace --no-daemon
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+          chmod +x gradlew 2>/dev/null || true
+          ./gradlew assembleDebug --stacktrace --no-daemon
+      - uses: actions/upload-artifact@v4
         with:
           name: tg-video-hub-debug
           path: app/build/outputs/apk/debug/app-debug.apk
