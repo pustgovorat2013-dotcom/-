@@ -16,6 +16,8 @@ jobs:
         run: |
           set -e
           if [ ! -f ./gradlew ]; then
+            echo "gradlew missing, checking tools..."
+            which curl unzip python3 || true
             curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
             unzip -q /tmp/gradle.zip -d /tmp
             /tmp/gradle-8.7/bin/gradle wrapper --gradle-version 8.7 --distribution-type bin
