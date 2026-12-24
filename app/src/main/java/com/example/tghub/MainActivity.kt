@@ -44,7 +44,10 @@ class MainActivity : AppCompatActivity() {
 
     private val tabs = listOf(
         HubTab("tg", "TG Web K", "https://web.telegram.org/k/", desktopMode = false),
-        HubTab("tankie", "Tankie Tube", "https://tankie.tube/", desktopMode = true)
+        HubTab("max", "Max Web", "https://web.max.ru/", desktopMode = false),
+        HubTab("tankie", "Tankie Tube", "https://tankie.tube/", desktopMode = true),
+        HubTab("ok", "OK", "https://ok.ru/", desktopMode = false),
+        HubTab("vk", "VK", "https://vk.com/", desktopMode = false)
     )
 
     private val webViews = mutableMapOf<String, WebView>()
@@ -132,7 +135,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Отдаём исходные Uri напрямую без копирования и перекодирования
+        // Передаём исходные Uri напрямую без промежуточного копирования и перекодирования
         val validUris = uris.filter { uri ->
             try {
                 contentResolver.openAssetFileDescriptor(uri, "r")?.close()
@@ -203,7 +206,7 @@ class MainActivity : AppCompatActivity() {
         webView.settings.loadWithOverviewMode = desktop
     }
 
-    private fun openDirectVideoPickerForTelegram() {
+    private fun openDirectVideoPicker() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -215,7 +218,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         } catch (_: Exception) {
-            // Фолбэк на системный выбор видео ниже
+            // Фолбэк на классический выбор видео из галереи
         }
 
         val intent = Intent(Intent.ACTION_PICK).apply {
@@ -257,7 +260,7 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 dialog.dismiss()
-                openDirectVideoPickerForTelegram()
+                openDirectVideoPicker()
             }
         }
 
@@ -282,7 +285,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     legacyPickerLauncher.launch(intent)
                 } catch (_: Exception) {
-                    openDirectVideoPickerForTelegram()
+                    openDirectVideoPicker()
                 }
             }
         }
@@ -343,8 +346,8 @@ class MainActivity : AppCompatActivity() {
                         fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
                     return try {
-                        if (tab.id == "tg") {
-                            openDirectVideoPickerForTelegram()
+                        if (tab.id == "tg" || tab.id == "max") {
+                            openDirectVideoPicker()
                         } else {
                             openMediaSheet()
                         }
