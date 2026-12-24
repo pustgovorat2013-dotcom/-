@@ -1,18 +1,12 @@
 package com.example.tghub
 
 import android.annotation.SuppressLint
-import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
-import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.view.Window
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -24,7 +18,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
@@ -57,17 +50,7 @@ class MainActivity : AppCompatActivity() {
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private var allowMultipleUpload = false
 
-    private val photoPickerSingle =
-        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            deliverUris(uri?.let { listOf(it) }.orEmpty())
-        }
-
-    private val photoPickerMultiple =
-        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-            deliverUris(uris)
-        }
-
-    private val legacyPickerLauncher =
+    private val galleryPickerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             val list = mutableListOf<Uri>()
             if (res.resultCode == RESULT_OK && res.data != null) {
@@ -135,7 +118,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Передаём исходные Uri напрямую без промежуточного копирования и перекодирования
         val validUris = uris.filter { uri ->
             try {
                 contentResolver.openAssetFileDescriptor(uri, "r")?.close()
@@ -206,100 +188,34 @@ class MainActivity : AppCompatActivity() {
         webView.settings.loadWithOverviewMode = desktop
     }
 
-    private fun openDirectVideoPicker() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                if (allowMultipleUpload) {
-                    photoPickerMultiple.launch(req)
-                } else {
-                    photoPickerSingle.launch(req)
-                }
-                return
-            }
-        } catch (_: Exception) {
-            // Фолбэк на классический выбор видео из галереи
-        }
-
-        val intent = Intent(Intent.ACTION_PICK).apply {
+    private fun openGalleryPicker() {
+        val pickIntent = Intent(Intent.ACTION_PICK).apply {
             setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
             if (allowMultipleUpload) {
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
         }
+
         try {
-            legacyPickerLauncher.launch(intent)
+            galleryPickerLauncher.launch(pickIntent)
+            return
+        } catch (_: Exception) {
+            // Фолбэк на системный выбор видео, если ACTION_PICK недоступен
+        }
+
+        val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "video/*"
+            if (allowMultipleUpload) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+
+        try {
+            galleryPickerLauncher.launch(fallbackIntent)
         } catch (_: Exception) {
             deliverUris(emptyList())
         }
-    }
-
-    private fun openMediaSheet() {
-        val dialog = Dialog(this).apply {
-            requestWindowFeature(Window.FEATURE_NO_TITLE)
-            setCancelable(true)
-            setOnCancelListener { deliverUris(emptyList()) }
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#121217"))
-            setPadding(32, 36, 32, 48)
-        }
-
-        // Слева: Фото и видео
-        val leftMediaBtn = Button(this).apply {
-            text = "Фото и видео"
-            textSize = 13f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#252535"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 16
-            }
-            setOnClickListener {
-                dialog.dismiss()
-                openDirectVideoPicker()
-            }
-        }
-
-        // Справа: Галерея
-        val rightGalleryBtn = Button(this).apply {
-            text = "Галерея"
-            textSize = 13f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#252535"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = 16
-            }
-            setOnClickListener {
-                dialog.dismiss()
-                val intent = Intent(Intent.ACTION_PICK).apply {
-                    setDataAndType(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*")
-                    if (allowMultipleUpload) {
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    }
-                }
-                try {
-                    legacyPickerLauncher.launch(intent)
-                } catch (_: Exception) {
-                    openDirectVideoPicker()
-                }
-            }
-        }
-
-        container.addView(leftMediaBtn)
-        container.addView(rightGalleryBtn)
-
-        dialog.setContentView(container)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setGravity(Gravity.BOTTOM)
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        dialog.show()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -346,11 +262,7 @@ class MainActivity : AppCompatActivity() {
                         fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
                     return try {
-                        if (tab.id == "tg" || tab.id == "max") {
-                            openDirectVideoPicker()
-                        } else {
-                            openMediaSheet()
-                        }
+                        openGalleryPicker()
                         true
                     } catch (_: Exception) {
                         deliverUris(emptyList())
